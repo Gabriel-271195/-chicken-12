@@ -1,0 +1,496 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>小雞過馬路</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  background: #1a1a2e;
+  color: #fff;
+  font-family: 'Microsoft JhengHei', 'PingFang TC', sans-serif;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  overflow: hidden;
+}
+
+#ui {
+  position: fixed;
+  top: 20px;
+  left: 0;
+  right: 0;
+  display: flex;
+  justify-content: space-between;
+  padding: 0 20px;
+  z-index: 10;
+  pointer-events: none;
+}
+
+.stat {
+  font-size: 20px;
+  font-weight: bold;
+  pointer-events: auto;
+  text-shadow: 2px 2px 0 #000;
+}
+
+#canvas-container {
+  position: relative;
+  box-shadow: 0 0 40px rgba(0,0,0,0.6);
+  border-radius: 12px;
+  overflow: hidden;
+  border: 6px solid #2a2a4e;
+}
+
+canvas {
+  display: block;
+  background: #87CEEB;
+  cursor: crosshair;
+}
+
+#controls {
+  margin-top: 16px;
+  display: flex;
+  gap: 12px;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+
+button {
+  padding: 10px 20px;
+  font-size: 16px;
+  font-family: inherit;
+  font-weight: bold;
+  color: #fff;
+  background: #e94560;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  box-shadow: 0 4px 0 #b02a40;
+  transition: transform 0.1s;
+}
+
+button:active { transform: translateY(2px); box-shadow: 0 2px 0 #b02a40; }
+
+#overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(0,0,0,0.75);
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  z-index: 20;
+}
+
+#overlay h2 { font-size: 48px; margin-bottom: 12px; text-shadow: 4px 4px 0 #000; }
+#overlay p { font-size: 20px; margin-bottom: 24px; text-shadow: 2px 2px 0 #000; }
+
+@media (max-width: 700px) {
+  canvas { width: 100%; max-width: 420px; height: auto !important; }
+}
+</style>
+</head>
+<body>
+
+<div id="ui">
+  <div class="stat">分數: <span id="score">0</span></div>
+  <div class="stat">生命: <span id="lives">3</span></div>
+</div>
+
+<div id="canvas-container">
+  <canvas id="gameCanvas" width="800" height="600"></canvas>
+  <div id="overlay">
+    <h2 id="overlayTitle">遊戲結束</h2>
+    <p id="overlayMsg">你的最終分數: <span id="overlayScore">0</span></p>
+    <button onclick="resetGame()">再玩一次</button>
+  </div>
+</div>
+
+<div id="controls">
+  <button onclick="startGame()">開始遊戲</button>
+  <button id="pauseBtn" onclick="togglePause()" style="display:none;">暫停</button>
+</div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const scoreEl = document.getElementById('score');
+const livesEl = document.getElementById('lives');
+const overlay = document.getElementById('overlay');
+const overlayTitle = document.getElementById('overlayTitle');
+const overlayMsg = document.getElementById('overlayMsg');
+const overlayScore = document.getElementById('overlayScore');
+const pauseBtn = document.getElementById('pauseBtn');
+
+const ROWS = 9;
+const COLS = 10;
+const CELL = 80;
+const PLAYER_SIZE = 56;
+
+const COLORS = {
+  grass: '#56ab2f',
+  road: '#3a3a3a',
+  line: '#ffffff',
+  water: '#1e90ff',
+  log: '#8b4513',
+  car: ['#e74c3c', '#3498db', '#f39c12', '#9b59b6', '#e67e22']
+};
+
+let running = false;
+let paused = false;
+let score = 0;
+let lives = 3;
+let highScore = 0;
+let lastTime = 0;
+let startTimestamp = 0;
+
+const keys = {};
+window.addEventListener('keydown', e => {
+  if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' '].includes(e.code)) keys[e.code] = true;
+});
+window.addEventListener('keyup', e => { keys[e.code] = false; });
+
+// 觸控控制（手機）
+let touchStart = null;
+canvas.addEventListener('touchstart', e => {
+  const t = e.touches[0];
+  touchStart = { x: t.clientX, y: t.clientY };
+}, { passive: false });
+canvas.addEventListener('touchend', e => {
+  if (!touchStart || !running) return;
+  const t = e.changedTouches[0];
+  const dx = t.clientX - touchStart.x;
+  const dy = t.clientY - touchStart.y;
+  touchStart = null;
+  if (Math.abs(dx) > Math.abs(dy)) {
+    if (dx > 20) keys.ArrowRight = true;
+    else if (dx < -20) keys.ArrowLeft = true;
+  } else {
+    if (dy < -20) keys.ArrowUp = true;
+    else if (dy > 20) keys.ArrowDown = true;
+  }
+}, { passive: false });
+
+class Entity {
+  constructor(x, y, w, h, vx = 0, vy = 0) {
+    this.x = x; this.y = y; this.w = w; this.h = h;
+    this.vx = vx; this.vy = vy;
+    this.color = '#fff';
+  }
+  update(dt) {
+    this.x += this.vx * dt;
+    this.y += this.vy * dt;
+    // 水平環繞
+    if (this.vx > 0 && this.x > canvas.width) this.x = -this.w;
+    if (this.vx < 0 && this.x + this.w < 0) this.x = canvas.width;
+  }
+  draw() {
+    ctx.fillStyle = this.color;
+    ctx.fillRect(this.x, this.y, this.w, this.h);
+    ctx.strokeStyle = 'rgba(0,0,0,0.3)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(this.x, this.y, this.w, this.h);
+  }
+  collidesWith(other) {
+    return this.x < other.x + other.w &&
+           this.x + this.w > other.x &&
+           this.y < other.y + other.h &&
+           this.y + this.h > other.y;
+  }
+}
+
+class Chicken extends Entity {
+  constructor() {
+    super(CELL * 4.5 - PLAYER_SIZE/2, CELL * (ROWS - 0.7) - PLAYER_SIZE, PLAYER_SIZE, PLAYER_SIZE);
+    this.gridX = 4; this.gridY = ROWS - 1;
+    this.coolDown = 0;
+    this.reachedTop = false;
+  }
+  reset() {
+    this.x = CELL * 4.5 - PLAYER_SIZE/2;
+    this.y = CELL * (ROWS - 0.7) - PLAYER_SIZE;
+    this.gridX = 4; this.gridY = ROWS - 1;
+    this.reachedTop = false;
+    this.coolDown = 0;
+  }
+  update(dt) {
+    super.update(dt);
+    if (this.coolDown > 0) this.coolDown -= dt;
+    const speed = CELL * 1.5; // 格/秒
+    if (this.coolDown <= 0) {
+      if (keys.ArrowUp && this.gridY > 0) {
+        this.gridY--; this.y -= CELL; this.coolDown = 0.14;
+      } else if (keys.ArrowDown && this.gridY < ROWS - 1) {
+        this.gridY++; this.y += CELL; this.coolDown = 0.14;
+      } else if (keys.ArrowLeft && this.gridX > 0) {
+        this.gridX--; this.x -= CELL; this.coolDown = 0.14;
+      } else if (keys.ArrowRight && this.gridX < COLS - 1) {
+        this.gridX++; this.x += CELL; this.coolDown = 0.14;
+      }
+    }
+    // 對齊到格中心，避免累積誤差
+    const targetX = CELL * (this.gridX + 0.5) - PLAYER_SIZE / 2;
+    const targetY = CELL * (this.gridY + 0.55) - PLAYER_SIZE;
+    this.x += (targetX - this.x) * 0.25;
+    this.y += (targetY - this.y) * 0.25;
+    if (this.gridY === 0 && !this.reachedTop) {
+      this.reachedTop = true;
+      score += 10;
+      scoreEl.textContent = score;
+      setTimeout(() => this.reset(), 300);
+    }
+  }
+  draw() {
+    // 小雞身體
+    ctx.fillStyle = '#ffd700';
+    ctx.beginPath();
+    ctx.arc(this.x + this.w/2, this.y + this.h/2 + 6, this.w/2.2, 0, Math.PI * 2);
+    ctx.fill();
+    // 翅膀
+    ctx.fillStyle = '#f1c40f';
+    ctx.beginPath();
+    ctx.arc(this.x + 10, this.y + this.h/2 + 4, this.w/4, 0, Math.PI);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(this.x + this.w - 10, this.y + this.h/2 + 4, this.w/4, 0, Math.PI);
+    ctx.fill();
+    // 眼睛
+    ctx.fillStyle = '#000';
+    ctx.fillRect(this.x + 14, this.y + 8, 5, 5);
+    ctx.fillRect(this.x + this.w - 19, this.y + 8, 5, 5);
+    // 嘴巴
+    ctx.fillStyle = '#e67e22';
+    ctx.beginPath();
+    ctx.moveTo(this.x + this.w/2, this.y + this.h/2 + 4);
+    ctx.lineTo(this.x + this.w/2 + 8, this.y + this.h/2 + 10);
+    ctx.lineTo(this.x + this.w/2, this.y + this.h/2 + 14);
+    ctx.fill();
+    // 腳
+    ctx.fillStyle = '#e67e22';
+    ctx.fillRect(this.x + 12, this.y + this.h - 10, 8, 4);
+    ctx.fillRect(this.x + this.w - 20, this.y + this.h - 10, 8, 4);
+  }
+}
+
+class Lane {
+  constructor(y, type, dir, speed, count, gapMin, gapMax) {
+    this.y = y; this.type = type; this.dir = dir; this.speed = speed;
+    this.entities = [];
+    this.spawnTimer = 0;
+    this.count = count;
+    this.gapMin = gapMin;
+    this.gapMax = gapMax;
+  }
+  reset() {
+    this.entities = [];
+    this.spawnTimer = Math.random() * 1.5;
+  }
+  update(dt) {
+    this.spawnTimer -= dt;
+    while (this.spawnTimer <= 0 && this.entities.length < this.count) {
+      const w = this.type === 'car' ? 70 : 120;
+      const h = 50;
+      const x = this.dir > 0 ? -w : canvas.width;
+      this.entities.push(new Entity(x, this.y, w, h, this.dir * this.speed, 0));
+      this.spawnTimer += this.gapMin + Math.random() * (this.gapMax - this.gapMin);
+    }
+    this.entities.forEach(e => e.update(dt));
+    this.entities = this.entities.filter(e => {
+      if (this.dir > 0) return e.x < canvas.width + e.w;
+      return e.x + e.w > -e.w;
+    });
+  }
+  draw() {
+    ctx.fillStyle = this.type === 'water' ? COLORS.water : COLORS.road;
+    ctx.fillRect(0, this.y, canvas.width, CELL);
+    if (this.type === 'road') {
+      ctx.strokeStyle = COLORS.line;
+      ctx.setLineDash([20, 20]);
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(0, this.y + CELL/2);
+      ctx.lineTo(canvas.width, this.y + CELL/2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    this.entities.forEach(e => e.draw());
+  }
+}
+
+const chicken = new Chicken();
+const lanes = [];
+
+function initLanes() {
+  lanes.length = 0;
+  // 從下往上：草地、車道、水道、車道...
+  const rowSpecs = [
+    { y: CELL * 0, type: 'grass' },
+    { y: CELL * 1, type: 'road', dir: 1, speed: 90, count: 3, gapMin: 1.2, gapMax: 2.6 },
+    { y: CELL * 2, type: 'road', dir: -1, speed: 110, count: 3, gapMin: 1.0, gapMax: 2.2 },
+    { y: CELL * 3, type: 'water', dir: 1, speed: 60, count: 3, gapMin: 1.6, gapMax: 3.0 },
+    { y: CELL * 4, type: 'water', dir: -1, speed: 80, count: 3, gapMin: 1.4, gapMax: 2.8 },
+    { y: CELL * 5, type: 'road', dir: 1, speed: 130, count: 4, gapMin: 0.9, gapMax: 2.0 },
+    { y: CELL * 6, type: 'road', dir: -1, speed: 100, count: 4, gapMin: 1.0, gapMax: 2.4 },
+    { y: CELL * 7, type: 'water', dir: 1, speed: 70, count: 3, gapMin: 1.5, gapMax: 3.0 },
+    { y: CELL * 8, type: 'grass' },
+  ];
+  rowSpecs.forEach(s => {
+    if (s.type === 'grass') {
+      lanes.push({ y: s.y, type: 'grass', draw() {
+        ctx.fillStyle = COLORS.grass;
+        ctx.fillRect(0, this.y, canvas.width, CELL);
+        // 草地邊界線
+        ctx.strokeStyle = '#3d8b2f';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(0, this.y + CELL);
+        ctx.lineTo(canvas.width, this.y + CELL);
+        ctx.stroke();
+      }});
+    } else {
+      lanes.push(new Lane(s.y, s.type, s.dir, s.speed, s.count, s.gapMin, s.gapMax));
+    }
+  });
+}
+
+function resetGame() {
+  score = 0; lives = 3; paused = false;
+  scoreEl.textContent = '0'; livesEl.textContent = '3';
+  overlay.style.display = 'none';
+  pauseBtn.style.display = 'none';
+  chicken.reset();
+  initLanes();
+  running = true;
+  lastTime = performance.now();
+  requestAnimationFrame(loop);
+}
+
+function startGame() {
+  if (running) return;
+  resetGame();
+}
+
+function togglePause() {
+  if (!running) return;
+  paused = !paused;
+  pauseBtn.textContent = paused ? '繼續' : '暫停';
+  if (!paused) {
+    lastTime = performance.now();
+    requestAnimationFrame(loop);
+  }
+}
+
+function spawnSafeEntities() {
+  // 確保每條道至少有實體
+  lanes.forEach(l => {
+    if (l instanceof Lane && l.entities.length === 0) {
+      const w = l.type === 'car' ? 70 : 120;
+      l.entities.push(new Entity(l.dir > 0 ? -w : canvas.width, l.y, w, 50, l.dir * l.speed, 0));
+    }
+  });
+}
+
+function checkCollisions() {
+  const player = chicken;
+  let onLog = false;
+  let died = false;
+
+  lanes.forEach(lane => {
+    if (!(lane instanceof Lane)) return;
+    lane.entities.forEach(e => {
+      e.color = lane.type === 'car' ? COLORS.car[Math.floor(Math.random()*COLORS.car.length)] : COLORS.log;
+      if (player.collidesWith(e)) {
+        if (lane.type === 'car') {
+          died = true;
+        } else if (lane.type === 'water') {
+          onLog = true;
+          // 隨木頭移動
+          player.x += e.vx * (1/60);
+        }
+      }
+    });
+  });
+
+  // 水道上沒站在木頭上則溺死
+  const waterLane = lanes.find(l => l instanceof Lane && l.type === 'water' && player.y + player.h > l.y && player.y < l.y + CELL);
+  if (waterLane && !onLog) died = true;
+
+  // 撞到邊界（左右）
+  if (player.x < 0 || player.x + player.w > canvas.width) died = false; // 允許在邊緣
+
+  if (died) {
+    lives--;
+    livesEl.textContent = lives;
+    if (lives <= 0) {
+      gameOver();
+    } else {
+      chicken.reset();
+    }
+  }
+}
+
+function gameOver() {
+  running = false;
+  paused = false;
+  if (score > highScore) highScore = score;
+  overlayTitle.textContent = '遊戲結束';
+  overlayMsg.textContent = '最高分數: ' + highScore;
+  overlayScore.textContent = score;
+  overlay.style.display = 'flex';
+  pauseBtn.style.display = 'none';
+}
+
+function drawGrid() {
+  ctx.strokeStyle = 'rgba(0,0,0,0.15)';
+  ctx.lineWidth = 1;
+  for (let i = 0; i <= COLS; i++) {
+    ctx.beginPath();
+    ctx.moveTo(i * CELL, 0);
+    ctx.lineTo(i * CELL, canvas.height);
+    ctx.stroke();
+  }
+  for (let i = 0; i <= ROWS; i++) {
+    ctx.beginPath();
+    ctx.moveTo(0, i * CELL);
+    ctx.lineTo(canvas.width, i * CELL);
+    ctx.stroke();
+  }
+}
+
+function loop(now) {
+  if (!running) return;
+  if (!paused) {
+    const dt = Math.min((now - lastTime) / 1000, 0.1);
+    lastTime = now;
+    lanes.forEach(l => l.update ? l.update(dt) : null);
+    chicken.update(dt);
+    checkCollisions();
+  }
+  // 繪製
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  lanes.forEach(l => l.draw ? l.draw() : null);
+  drawGrid();
+  chicken.draw();
+  if (paused) {
+    ctx.fillStyle = 'rgba(0,0,0,0.5)';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 40px Microsoft JhengHei';
+    ctx.textAlign = 'center';
+    ctx.fillText('暫停', canvas.width/2, canvas.height/2);
+    ctx.textAlign = 'start';
+  }
+  requestAnimationFrame(loop);
+}
+
+initLanes();
+</script>
+
+</body>
+</html>
