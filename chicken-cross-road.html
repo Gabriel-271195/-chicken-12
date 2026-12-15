@@ -220,25 +220,23 @@ class Chicken extends Entity {
     this.coolDown = 0;
   }
   update(dt) {
-    super.update(dt);
     if (this.coolDown > 0) this.coolDown -= dt;
-    const speed = CELL * 1.5; // 格/秒
     if (this.coolDown <= 0) {
       if (keys.ArrowUp && this.gridY > 0) {
-        this.gridY--; this.y -= CELL; this.coolDown = 0.14;
+        this.gridY--; this.coolDown = 0.15;
       } else if (keys.ArrowDown && this.gridY < ROWS - 1) {
-        this.gridY++; this.y += CELL; this.coolDown = 0.14;
+        this.gridY++; this.coolDown = 0.15;
       } else if (keys.ArrowLeft && this.gridX > 0) {
-        this.gridX--; this.x -= CELL; this.coolDown = 0.14;
+        this.gridX--; this.coolDown = 0.15;
       } else if (keys.ArrowRight && this.gridX < COLS - 1) {
-        this.gridX++; this.x += CELL; this.coolDown = 0.14;
+        this.gridX++; this.coolDown = 0.15;
       }
     }
     // 對齊到格中心，避免累積誤差
     const targetX = CELL * (this.gridX + 0.5) - PLAYER_SIZE / 2;
     const targetY = CELL * (this.gridY + 0.55) - PLAYER_SIZE;
-    this.x += (targetX - this.x) * 0.25;
-    this.y += (targetY - this.y) * 0.25;
+    this.x += (targetX - this.x) * 0.3;
+    this.y += (targetY - this.y) * 0.3;
     if (this.gridY === 0 && !this.reachedTop) {
       this.reachedTop = true;
       score += 10;
@@ -302,8 +300,8 @@ class Lane {
     }
     this.entities.forEach(e => e.update(dt));
     this.entities = this.entities.filter(e => {
-      if (this.dir > 0) return e.x < canvas.width + e.w;
-      return e.x + e.w > -e.w;
+      if (this.dir > 0) return e.x < canvas.width + 120;
+      return e.x + e.w > -120;
     });
   }
   draw() {
@@ -399,6 +397,7 @@ function spawnSafeEntities() {
 function checkCollisions() {
   const player = chicken;
   let onLog = false;
+  let logVx = 0;
   let died = false;
 
   lanes.forEach(lane => {
@@ -410,19 +409,23 @@ function checkCollisions() {
           died = true;
         } else if (lane.type === 'water') {
           onLog = true;
-          // 隨木頭移動
-          player.x += e.vx * (1/60);
+          logVx = e.vx;
         }
       }
     });
   });
 
-  // 水道上沒站在木頭上則溺死
-  const waterLane = lanes.find(l => l instanceof Lane && l.type === 'water' && player.y + player.h > l.y && player.y < l.y + CELL);
+  // 判斷小雞目前所在的列（以腳底中心為準）
+  const footY = player.y + player.h;
+  const row = Math.floor(footY / CELL);
+  const waterLane = lanes.find(l => l instanceof Lane && l.type === 'water' && l.y === row * CELL);
   if (waterLane && !onLog) died = true;
 
-  // 撞到邊界（左右）
-  if (player.x < 0 || player.x + player.w > canvas.width) died = false; // 允許在邊緣
+  // 水道上站在木頭：隨木頭水平移動（木頭會環繞，若小雞被帶出畫面也算死亡）
+  if (onLog) {
+    player.x += logVx * (1/60);
+    if (player.x + player.w < 0 || player.x > canvas.width) died = true;
+  }
 
   if (died) {
     lives--;
